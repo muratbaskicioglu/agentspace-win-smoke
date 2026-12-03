@@ -25,6 +25,16 @@ for (let i = 2; i < process.argv.length; i++) {
 fs.mkdirSync(A.out, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The status line under "Sign in" (one leaf <p role="status">), as the app writes it.
+// Up to 0.4.16: "Browser opened ..." / "Could not start sign-in ..." (TR: "Tarayıcı açıldı" /
+// "Giriş başlatılamadı"). From 0.4.17 the app no longer claims the browser opened, it says
+// it TRIED and offers the link: "We tried to open the sign-in page ..." / "... copy this link"
+// (TR: "Tarayıcıda giriş sayfasını açmaya çalıştık" / "... bağlantıyı kopyala"). Old phrases
+// stay so older releases are still measured. Only the text match widens; the visibility
+// checks below (inWindow, clippedBy, topmost) are unchanged.
+const NOTE_RE = '/could not start sign-in|browser opened|giriş başlatılamadı|tarayıcı açıldı'
+  + '|we tried to open the sign-in page|copy this link|tarayıcıda giriş sayfasını açmaya çalıştık|bağlantıyı kopyala/i';
+
 async function pageTarget() {
   for (let i = 0; i < 90; i++) {
     try {
@@ -112,7 +122,7 @@ async function main() {
   //   clippedBy – a scrolling/clipping ancestor cuts the box off (it is outside the ancestor's box)
   //   topmost   – what is really drawn at the box centre (another layer may cover it)
   const MEASURE = `(() => {
-    const re = /could not start sign-in|browser opened|giriş başlatılamadı|tarayıcı açıldı/i;
+    const re = ${NOTE_RE};
     const el = [...document.querySelectorAll('p, div, span')].filter((x) => re.test(x.innerText || '') && x.children.length === 0)[0]
       || [...document.querySelectorAll('p, div, span')].filter((x) => re.test(x.innerText || '')).pop();
     if (!el) return null;
@@ -137,7 +147,7 @@ async function main() {
   const status = await evalJs(MEASURE);
   note('note-after-click', status || 'no status line');
   if (status && !status.visibleWithoutScroll) {
-    await evalJs(`(() => { const re = /could not start sign-in|browser opened|giriş başlatılamadı|tarayıcı açıldı/i;
+    await evalJs(`(() => { const re = ${NOTE_RE};
       const el = [...document.querySelectorAll('p, div, span')].filter((x) => re.test(x.innerText || '')).pop(); if (el) el.scrollIntoView({ block: 'center' }); })()`);
     await sleep(800);
     await shot(`${A.label}-3-note-scrolled.png`);
