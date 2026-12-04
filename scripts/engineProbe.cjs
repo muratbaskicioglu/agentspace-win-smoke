@@ -457,9 +457,18 @@ async function scenarioCodex() {
         if (send.technique) s.t.write(w32keys(payload)); else w(payload);
         await sleep(send.kind === 'w32keys-long' ? 6000 : 2000);
         if (send.kind === 'w32keys-typed') {
-          const scr = s.screen.liveLines().slice(-8).join('\n');
+          // Codex may redraw the box later than 2 s on a busy hosted image: keep reading the
+          // same 8 rows until every sent character is on them, for at most 15 s in all.
+          // The pass rule is unchanged (all characters on screen, no raw sequence).
+          const want = [...new Set([...send.text].filter((ch) => ch.trim()))];
+          let scr = '';
+          const lostNow = () => { scr = s.screen.liveLines().slice(-8).join('\n'); return want.filter((ch) => !scr.includes(ch)); };
+          const t0 = Date.now();
+          await waitFor(() => lostNow().length === 0, 13000, 250);
+          const lost = lostNow();
+          saveScreen(`codex-${label}-w32keys-typed`, s);
           // Whatever the box shows: a raw sequence on screen means ConPTY did not parse it.
-          onScreen = { lost: [...new Set([...send.text].filter((ch) => ch.trim() && !scr.includes(ch)))], raw_sequence_on_screen: /\[0;0;\d+;[01];0;1_/.test(scr) };
+          onScreen = { lost, raw_sequence_on_screen: /\[0;0;\d+;[01];0;1_/.test(scr), read_after_ms: 2000 + (Date.now() - t0) };
         }
       }
       s.t.write('\r');
