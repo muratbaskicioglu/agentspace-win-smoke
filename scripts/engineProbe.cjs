@@ -455,11 +455,29 @@ async function scenarioCodex() {
         await waitFor(() => !/esc to interrupt/.test(s.screen.liveLines().slice(-8).join('\n')), 60000, 500);
         const payload = paste.pastePayload(send.text);
         if (send.technique) s.t.write(w32keys(payload)); else w(payload);
-        await sleep(send.kind === 'w32keys-long' ? 6000 : 2000);
         if (send.kind === 'w32keys-typed') {
-          const scr = s.screen.liveLines().slice(-8).join('\n');
+          // The screen is read once the box has settled, not at a fixed 2 s: on newer hosted
+          // images Codex can redraw the box later. Wait at least 2 s (as before), then until
+          // every character is on screen, at most 15 s in all. The pass rule below is
+          // unchanged (every character on screen, no raw sequence).
+          const box = () => s.screen.liveLines().slice(-8).join('\n');
+          const lostOf = (scr) => [...new Set([...send.text].filter((ch) => ch.trim() && !scr.includes(ch)))];
+          const t0 = Date.now();
+          await sleep(2000);
+          const lostAt2s = lostOf(box());
+          let last = box(); let changedAfter2s = false;
+          await waitFor(() => {
+            const cur = box();
+            if (cur !== last) { last = cur; changedAfter2s = true; }
+            return lostOf(cur).length === 0;
+          }, 13000, 250);
+          const scr = box();
           // Whatever the box shows: a raw sequence on screen means ConPTY did not parse it.
-          onScreen = { lost: [...new Set([...send.text].filter((ch) => ch.trim() && !scr.includes(ch)))], raw_sequence_on_screen: /\[0;0;\d+;[01];0;1_/.test(scr) };
+          onScreen = { lost: lostOf(scr), raw_sequence_on_screen: /\[0;0;\d+;[01];0;1_/.test(scr),
+            read_after_ms: Date.now() - t0, lost_at_2s: lostAt2s, changed_after_2s: changedAfter2s };
+          saveScreen(`codex-${label}-w32keys-typed-read`, s);
+        } else {
+          await sleep(send.kind === 'w32keys-long' ? 6000 : 2000);
         }
       }
       s.t.write('\r');
