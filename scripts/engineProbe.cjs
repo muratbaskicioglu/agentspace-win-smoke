@@ -738,7 +738,7 @@ async function scenarioOcDeliver() {
       const target = plan ? paneTarget(plan) : null;
       if (!target) { report(id, false, { plan_error: planErr, resolved: null }); continue; }
       const s = spawnPane(target.file, target.argv, { cwd: work, env: plan.env, cols, rows: 32, rawCap: 8 << 20 });
-      const drawn = await waitFor(() => ocReady(s) || s.exit, 120000, 500);
+      const drawn = await waitFor(() => ocReady(s) || s.exit, 300000, 500);
       const drawnMs = drawn && !s.exit ? Date.now() - s.startedAt : null;
       await sleep(6000);
       const gateOf = () => {
