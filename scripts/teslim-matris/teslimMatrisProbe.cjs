@@ -52,6 +52,12 @@ const SAHTE_ANAHTAR = 'sk-ant-api03-probe-not-a-real-key-00000000000000000000000
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (o) => console.log(`TM ${JSON.stringify(o)}`);
 const hamDosya = (motor) => path.join(OUT, `ham-${KULVAR}-${SURUM}-${motor}.jsonl`);
+// TESLIM-OC-KUYRUK-01 (AS-6405): kırmızı ANA atımda pane'in açılıştan beri TAM VT akışı ayrı dosyaya yazılır
+// (işlem başına en çok VT_KAYIT_ADET). Yerelde ürünün paneScreen'ine oynatılıp okuyucu hükmü baytı baytına
+// yeniden üretilir (gerçek-bayt fikstürü). Akış yalnız sabit prob metnini + koşucu yollarını taşır.
+const VT_KAYIT_TAVAN = 4 * 1024 * 1024;
+const VT_KAYIT_ADET = 2;
+let vtKayitSayisi = 0;
 const sha = (s) => crypto.createHash('sha256').update(String(s), 'utf8').digest('hex').slice(0, 16);
 
 // Hücre ilk kırmızıda kırmızıdır; üç kırmızıdan sonrası hükmü değiştirmez, tüm kusurlu kolda koşuyu 6 saat tavanına taşır.
@@ -364,13 +370,14 @@ async function cocuk(hucreId) {
       ? conptyKarar.spawnWithConptyFallback(pty.spawn, file, argv, taban, dll.options, () => { conpty = 'dll_dustu'; })
       : pty.spawn(file, argv, taban);
     const screen = paneScreen.createPaneScreen({ cols: COLS, rows: ROWS, scrollback: 500 });
-    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi, t0: Date.now(), ilkBaytMs: null, acilisIz: '', sonHam: '' };
+    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi, t0: Date.now(), ilkBaytMs: null, acilisIz: '', sonHam: '', kayit: '' };
     child.onData((d) => {
       p.bytes += d.length; p.lastDataAt = Date.now();
       if (p.ilkBaytMs === null) p.ilkBaytMs = p.lastDataAt - p.t0;
       if (p.acilisIz.length < 16000) p.acilisIz += d;
       if (p.hamIz != null && p.hamIz.length < 60000) p.hamIz += d;
       p.sonHam = (p.sonHam + d).slice(-3000); // AS-6405: hamIz 60 KB'de durur; kırmızı satırın son baytı bu kuyruktan
+      if (p.kayit.length < VT_KAYIT_TAVAN) p.kayit += d; // AS-6405: pane'in TAM akışı (kırmızıda .raw.vt fikstürü)
       try { screen.write(d); } catch { /* */ }
     });
     child.onExit((e) => { p.cikis = e.exitCode; });
@@ -561,6 +568,11 @@ async function cocuk(hucreId) {
       ...(hukum.gecti ? {} : { atim_basi_sn: atimBasi, onceki, anlik, yakalayici: cap.iz.slice(-6), motor_izi: motorIzi(p), ham_cikti: hamOzet(p), ...urunTeshis(p, makbuzlar) }),
       ...(hukum.gecti ? {} : { ekran: p.screen.liveLines().filter((l) => l.trim()).slice(-12).map((l) => l.trimEnd().slice(0, 110)).join(' ¦ ').replace(/(?:[A-Za-z]:|~)\\[^\s]*/g, '<yol>').replace(/\/(Users|home|private|var|tmp)\/[^\s]*/g, '<yol>') }),
     };
+    if (!hukum.gecti && kol === 'ana' && vtKayitSayisi < VT_KAYIT_ADET && p.kayit) {
+      vtKayitSayisi += 1;
+      const ad = `vt-${KULVAR}-${SURUM}-${motor}-${hucreId.replace(/[^\w-]+/g, '_')}-${vtKayitSayisi}.raw.vt`;
+      try { fs.writeFileSync(path.join(OUT, ad), p.kayit, 'utf8'); satir.vt_kayit = { dosya: ad, bayt: p.kayit.length, sutun: COLS, satir: ROWS }; } catch { /* teşhis best-effort */ }
+    }
     fs.appendFileSync(hamDosya(motor), `${JSON.stringify(satir)}\n`);
     try { oda.stop(); } catch { /* */ }
     // murat-win'de toplu silme yok: TMP = RUNNER_TEMP, iş bitince koşucu kendi temizler.
