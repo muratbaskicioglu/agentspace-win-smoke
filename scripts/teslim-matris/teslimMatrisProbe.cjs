@@ -12,6 +12,7 @@
 //
 // Ortam: TM_APP (agentRunner.js'in olduğu kök) · TM_OUT (ham/ dizini) · TM_MOTORLAR · TM_GIRISLER · TM_MESAJLAR
 // TM_TEKRAR · TM_POZITIF=0|1 · TM_CODEX_DIR/TM_CLAUDE_DIR/TM_OPENCODE_DIR · TM_SURUM · TM_KULVAR
+// TM_DUVAR_DK (motor başına süre duvarını yalnız kısaltır; katalog.MOTOR_DUVAR_DK)
 // Çıktı: <TM_OUT>/ham-<kulvar>-<surum>-<motor>.jsonl (atım başına tek satır, ham bayt dahil).
 
 const cp = require('node:child_process');
@@ -60,23 +61,46 @@ function surucu() {
   fs.mkdirSync(OUT, { recursive: true });
   const hucreler = K.hucreler(MOTORLAR).filter((h) => GIRISLER.includes(h.giris) && MESAJLAR.includes(h.mesaj));
   say({ asama: 'surucu', surum: SURUM, kulvar: KULVAR, platform: process.platform, release: os.release(), arch: os.arch(), hucre: hucreler.length, tekrar: TEKRAR, pozitif: POZITIF });
+  // MATRIS-ONARIM-01: motor başına süre duvarı. Duvara çarpan motor durur, "duvar" satırı yazılır (hücre
+  // satırı DEĞİL: kapı onu atım saymaz), sıradaki motor koşar. Ölçülmeyen hücre kapıda ölçülemedi kalır.
+  const motorBasi = new Map();
+  const duvarli = new Set();
   for (const h of hucreler) {
+    if (duvarli.has(h.motor)) continue;
+    if (!motorBasi.has(h.motor)) motorBasi.set(h.motor, Date.now());
+    const duvarMs = duvarDk(h.motor) * 60_000;
+    const kalan = () => duvarMs - (Date.now() - motorBasi.get(h.motor));
     const t0 = Date.now();
     // Her hücre ayrı süreç: node-pty Windows'ta pane kapanışında süreci düşürebiliyor (0xC0000374). Çocuk
     // defterden kaldığı atımı okur; düşerse sürücü aynı hücreyi sürdürür, ölçüm kaybolmaz.
     // Sınır ilerlemeyen denemeye konur: defter büyüdükçe sayaç sıfırlanır, her düşüş ölçümü sürdürür.
-    let r; let bos = 0; let satir = hucreDefteri(h.motor, h.id).length;
-    do {
-      r = cp.spawnSync(process.execPath, [__filename], { stdio: 'inherit', timeout: 20 * 60_000, env: { ...process.env, TM_COCUK: h.id } });
+    let r = { status: null, signal: null }; let bos = 0; let satir = hucreDefteri(h.motor, h.id).length;
+    while (!hucreTamam(h.motor, h.id) && bos < 6 && kalan() > 0) {
+      r = cp.spawnSync(process.execPath, [__filename], { stdio: 'inherit', timeout: Math.max(1000, Math.min(20 * 60_000, kalan())), env: { ...process.env, TM_COCUK: h.id } });
       const simdi = hucreDefteri(h.motor, h.id).length;
       bos = simdi > satir ? 0 : bos + 1;
       satir = simdi;
-    } while (!hucreTamam(h.motor, h.id) && bos < 6);
+    }
+    if (!hucreTamam(h.motor, h.id) && kalan() <= 0) {
+      duvarli.add(h.motor);
+      const kalanlar = hucreler.filter((x) => x.motor === h.motor && !hucreTamam(x.motor, x.id));
+      const d = { duvar: true, motor: h.motor, duvar_dk: duvarDk(h.motor), gecen_dk: Math.round((Date.now() - motorBasi.get(h.motor)) / 60_000), son_hucre: h.id, olculmeyen: kalanlar.length, cikis: r.status, sinyal: r.signal, surum: SURUM, kulvar: KULVAR };
+      fs.appendFileSync(hamDosya(h.motor), `${JSON.stringify(d)}\n`);
+      say({ asama: 'duvar', ...d });
+      continue;
+    }
     if (!hucreTamam(h.motor, h.id)) {
       fs.appendFileSync(hamDosya(h.motor), `${JSON.stringify({ hucre: h.id, kol: 'ana', gecti: false, sebepler: ['prob_dustu'], cikis: r.status, sinyal: r.signal, surum: SURUM, kulvar: KULVAR })}\n`);
     }
     say({ asama: 'hucre', hucre: h.id, sn: Math.round((Date.now() - t0) / 1000), cikis: r.status });
   }
+}
+
+/** Duvar: katalogdaki değer; TM_DUVAR_DK yalnız KISALTIR (iş zaman aşımının altına inmek ya da kontrol kolu için). */
+function duvarDk(motor) {
+  const k = K.MOTOR_DUVAR_DK[motor] || 60;
+  const e = Number(process.env.TM_DUVAR_DK);
+  return e > 0 ? Math.min(k, e) : k;
 }
 
 // ── yerel yakalayıcı: gerçek CLI'nin modele sandığı yer ──
