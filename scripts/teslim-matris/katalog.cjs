@@ -13,6 +13,14 @@ const MESAJLAR = Object.freeze({
   kisa: { ad: 'kısa', govde: 'Merhaba, durum nedir?' },
   turkce: { ad: 'Türkçe karakterli', govde: 'Çok güzel, şöyle yapalım: İĞÜŞÖÇ ığüşöç tamam mı?' },
   coksatir: { ad: 'çok satırlı', govde: 'Birinci satır: ödeme\nİkinci satır: güncelleme\nÜçüncü satır: tamam' },
+  // SOHBET-BOSSATIR-01 (AS-5077): boş satır, girinti, iç içe liste ve ":" ile başlayan satır ayrı
+  // hücreler. Eski `stripAddressLeftovers` (`\s{2,}` → ' ', `\s+:` → ':') bunları düzleştiriyordu,
+  // `coksatir`da hiçbiri olmadığı için kapı yeşil görünüyordu. Sekme yok: Windows konsolu sekmeyi
+  // tamamlama tuşu sayabilir, ölçülmedi.
+  paragraf: { ad: 'paragraflı (boş satırlı)', govde: 'Birinci paragraf: ödeme ekranı.\n\nİkinci paragraf: güncelleme sonrası tamam.' },
+  girinti: { ad: 'kod girintisi', govde: 'Şu kodu dene:\ndef f(x):\n    if x:\n        return 1\n    return 0' },
+  icliste: { ad: 'iç içe liste', govde: 'Plan:\n- ön yüz\n  - form\n    - doğrulama\n- arka yüz' },
+  ikinokta: { ad: '":" ile başlayan satır', govde: 'Notlar\n: birinci madde iki noktayla başlıyor\n: ikinci madde' },
   uzun256: { ad: '>256 bayt', govde: TR.repeat(3).trim() },
   uzun4k: { ad: '>4 KB', govde: TR.repeat(36).trim() },
   onay: { ad: 'onay cevabı', govde: 'Evet, onayladım', acikSoru: 'Bu değişikliği yayına alalım mı?' },
@@ -67,6 +75,17 @@ const MOTOR_ACILMIYOR = Object.freeze({
   'windows-11-arm|opencode': 'OpenCode Windows ARM derlemesi açılmıyor: bun:ffi dlopen() bu derlemede yok (OpenCode 1.18.18, koşu 41868642028)',
 });
 
+/**
+ * MATRIS-ONARIM-01 (AS-6396) — motor başına SÜRE DUVARI (dakika, tam katalog, tek kulvar).
+ * murat-win'de dört motor sırayla tek işte koşar. Ölçülen duvar süreleri (0.4.12–0.4.17, 4 koşu, sapma ≤%5):
+ * claude ~103, codex ~337, opencode ~155, antigravity ~39 dk (44 sn × 53 hücre). Duvar = ölçülenin ~1,5 katı.
+ * Duvara çarpan motorun kalan hücreleri ölçülmez; prob "duvar" satırı yazar, öteki motorlar koşar.
+ * Hüküm değişmez: ölçülmeyen hücre ölçülemedi sayılır, Latest'i yine durdurur. Duvar yalnız işin
+ * zaman aşımıyla bütün tabloyu (ve son motorun nedenini) kaybetmeyi önler.
+ * Katalog büyürse (mesaj/giriş eklenirse) bu sayılar orantılı büyütülmeli.
+ */
+const MOTOR_DUVAR_DK = Object.freeze({ claude: 155, codex: 505, opencode: 235, antigravity: 60 });
+
 const hucreKimligi = (motor, giris, mesaj) => `${motor}|${giris}|${mesaj}`;
 
 /** Bir kulvarda ölçülecek tüm hücreler. */
@@ -96,7 +115,10 @@ function atimHukmu({ govde, gonderilen, alinan }) {
   if (!sent) sebepler.push('urun_yazmadi');
   else if (!sent.includes(normal(govde))) {
     // Sözcükler duruyor, satır sonları boşluğa inmişse kusur ayrı adlanır: metin kesilmedi, biçimi bozuldu.
-    sebepler.push(sent.includes(normal(govde).replace(/\s*\n\s*/g, ' ')) ? 'satir_sonu_dustu' : 'sarmalayici_govdeyi_kesti');
+    // Yalnız boşluk/girinti düşmüşse (ör. "x\n:y" → "x:y") o da içerik kaybı değil biçim bozulmasıdır.
+    const yalinGovde = normal(govde).replace(/\s+/g, '');
+    sebepler.push(sent.includes(normal(govde).replace(/\s*\n\s*/g, ' ')) ? 'satir_sonu_dustu'
+      : sent.replace(/\s+/g, '').includes(yalinGovde) ? 'bosluk_dustu' : 'sarmalayici_govdeyi_kesti');
   }
   if (sent) {
     if (got.length === 0) sebepler.push('gonderilmedi');
@@ -130,6 +152,6 @@ function hucreHukmu(atimlar, tekrar = TEKRAR) {
 }
 
 module.exports = {
-  MESAJLAR, GIRISLER, MOTORLAR, KULVARLAR, TEKRAR, UYGULANAMAZ, MOTOR_ACILMIYOR, ILKIS_ANAHTARI, ILKIS_METNI,
+  MESAJLAR, GIRISLER, MOTORLAR, KULVARLAR, TEKRAR, UYGULANAMAZ, MOTOR_ACILMIYOR, MOTOR_DUVAR_DK, ILKIS_ANAHTARI, ILKIS_METNI,
   hucreKimligi, hucreler, normal, atimHukmu, hucreHukmu,
 };
