@@ -388,7 +388,6 @@ async function cocuk(hucreId) {
     const yazilan = [];
     const anlik = [];
     let enterYutuldu = 0;
-    let ciftYazildi = false;
     const entry = p.entry;
     const dio = {
       readPaneBuffer: () => kutu(p),
@@ -400,12 +399,6 @@ async function cocuk(hucreId) {
           d = d.slice(0, i) + d.slice(i + 1);
         }
         if (sabotaj === 'enter' && typeof d === 'string' && /^\r+$/.test(d)) { enterYutuldu += 1; return true; }
-        if (sabotaj === 'cift' && !ciftYazildi && typeof d === 'string' && /^\r+$/.test(d) && entry.lastMachineText) {
-          // Pozitif kontrol: ilk Enter'dan sonra aynı metin + Enter bir kez daha. Motor iki kullanıcı turu alır.
-          ciftYazildi = true;
-          const kopya = entry.lastMachineText;
-          setTimeout(() => { try { p.child.write(kopya); setTimeout(() => { try { p.child.write('\r'); } catch { /* */ } }, 400); } catch { /* */ } }, 1500);
-        }
         if (typeof d === 'string' && /[^\r\n]/.test(d)) { entry.lastMachineTextAt = Date.now(); entry.lastMachineText = d; }
         yazilan.push(typeof d === 'string' ? d.length : 0);
         if (p.hamIz == null) p.hamIz = '';
@@ -438,6 +431,7 @@ async function cocuk(hucreId) {
       log: () => {},
     });
     let gonderilen = null;
+    let sonIstek = null;
     if (M.acikSoru) {
       room.saveState({
         version: room.STORE_VERSION,
@@ -448,7 +442,7 @@ async function cocuk(hucreId) {
       homedir: ev,
       listPanes: () => [{ paneId: 'pane-1', agentId, exited: false, department: DEPT }],
       readPaneScreen: () => canli(p),
-      deliver: (req) => { gonderilen = req.text; return agentx.deliverConfirmed(req); },
+      deliver: (req) => { gonderilen = req.text; sonIstek = req; return agentx.deliverConfirmed(req); },
       ledger: () => LEDGER,
       config: { replyPollMs: 500, replyBudgetMs: 1000 },
       sleep,
@@ -468,8 +462,15 @@ async function cocuk(hucreId) {
     const ayir = () => K.alinanAyir({ hepsi: defter(), onceki, paneBasi: p.paneBasi, brifing });
     // Brifing sayılmaz: bekleme de brifing DIŞINDA bir mesaj iner inmez biter.
     if (gonderilen) await bekle(() => ayir().alinan.length > 0, sabotaj === 'enter' ? 8000 : 25_000, 300);
-    // Çift kolda ikinci kopya 1,9 sn sonra yazılır; motorun onu yakalayıcıya taşıması beklenir.
-    if (sabotaj === 'cift') await bekle(() => ayir().alinan.length > 1, 15_000, 300);
+    // Çift kol (pozitif kontrol): ilk kopya yakalayıcıya İNDİKTEN sonra aynı istek ürünün teslim yolundan
+    // (agentx.deliverConfirmed → deliverPrompt) bir kez daha gider; motor iki ayrı kullanıcı turu alır.
+    // Kopya açılış penceresinde yazılırsa codex ikisini tek kutuda birleştirir: o "iki tur" değil, bayt farkıdır
+    // (47524719891: 6955 = 3477×2+1). Bu yüzden ilk tur bitmeden ikinci teslim yapılmaz.
+    if (sabotaj === 'cift' && sonIstek && ayir().alinan.length > 0) {
+      await sleep(3000);
+      try { await agentx.deliverConfirmed(sonIstek); } catch { /* teslim reddi de ölçümdür: kopya inmezse kol kırmızı vermez */ }
+      await bekle(() => ayir().alinan.length > 1, 25_000, 300);
+    }
     await sleep(SAHTE ? 300 : 1500);
     const ayrim = ayir();
     const alinan = ayrim.alinan;
