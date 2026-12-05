@@ -209,7 +209,17 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'motor'
           switch ($env:TM_ENGINE) {
             'codex' { npm install --global --no-audit --no-fund --prefix $dir "@openai/codex@$($env:CODEX_VERSION)" | Out-Host; "TM_CODEX_DIR=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
-            'opencode' { npm install --global --no-audit --no-fund --prefix $dir "opencode-ai@$($env:OPENCODE_VERSION)" | Out-Host; "TM_OPENCODE_DIR=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+            'opencode' {
+              npm install --global --no-audit --no-fund --prefix $dir "opencode-ai@$($env:OPENCODE_VERSION)" | Out-Host; "TM_OPENCODE_DIR=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+              # The app's pane plugin makes OpenCode npm-install @opencode-ai/plugin into ~/.config/opencode on first start.
+              # Install it once here; the probe copies it into each pane's fresh home (a returning customer's state).
+              $s = Join-Path $env:RUNNER_TEMP 'oc-sablon'; New-Item -ItemType Directory -Force -Path $s | Out-Null
+              Set-Content -Path (Join-Path $s 'package.json') -Value ('{"dependencies":{"@opencode-ai/plugin":"' + $env:OPENCODE_VERSION + '"}}') -Encoding ascii
+              Push-Location $s; $t = Get-Date; npm install --no-audit --no-fund | Out-Host; $rc = $LASTEXITCODE; Pop-Location
+              if ($rc -ne 0) { Write-Host "::error::opencode plugin cache install failed"; exit 1 }
+              "opencode plugin cache: $([int]((Get-Date) - $t).TotalSeconds) s"
+              "TM_OPENCODE_SABLON=$s" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            }
             'claude' {
               # The way the app itself installs Claude Code on a customer machine.
               & ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing https://claude.ai/install.ps1))) $env:CLAUDE_VERSION | Out-Host
@@ -225,7 +235,14 @@ jobs:
           dir="$RUNNER_TEMP/motor"
           case "$TM_ENGINE" in
             codex) npm install --global --no-audit --no-fund --prefix "$dir" "@openai/codex@$CODEX_VERSION" >/dev/null; echo "TM_CODEX_DIR=$dir/bin" >> "$GITHUB_ENV" ;;
-            opencode) npm install --global --no-audit --no-fund --prefix "$dir" "opencode-ai@$OPENCODE_VERSION" >/dev/null; echo "TM_OPENCODE_DIR=$dir/bin" >> "$GITHUB_ENV" ;;
+            opencode)
+              npm install --global --no-audit --no-fund --prefix "$dir" "opencode-ai@$OPENCODE_VERSION" >/dev/null; echo "TM_OPENCODE_DIR=$dir/bin" >> "$GITHUB_ENV"
+              # The app's pane plugin makes OpenCode npm-install @opencode-ai/plugin into ~/.config/opencode on first start.
+              # Install it once here; the probe copies it into each pane's fresh home (a returning customer's state).
+              s="$RUNNER_TEMP/oc-sablon"; mkdir -p "$s"
+              printf '{"dependencies":{"@opencode-ai/plugin":"%s"}}\n' "$OPENCODE_VERSION" > "$s/package.json"
+              t0=$SECONDS; (cd "$s" && npm install --no-audit --no-fund >/dev/null); echo "opencode plugin cache: $((SECONDS - t0)) s"
+              echo "TM_OPENCODE_SABLON=$s" >> "$GITHUB_ENV" ;;
             claude) curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" >/dev/null; echo "TM_CLAUDE_DIR=$HOME/.local/bin" >> "$GITHUB_ENV" ;;
           esac
 
