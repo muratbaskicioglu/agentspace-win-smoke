@@ -41,6 +41,12 @@ const BIN = { codex: process.env.TM_CODEX_DIR, claude: process.env.TM_CLAUDE_DIR
 const OC_SABLON = process.env.TM_OPENCODE_SABLON || '';
 
 const IS_WIN = process.platform === 'win32';
+// TESLIM-ACILIS-KARAKTER-01 (AS-6404): Windows-benzeri kol Mac/Linux'ta. Windows yerleşik ConPTY girdideki köşeli
+// yapıştırma işaretlerini SİLER (WIN-TEST-1022 cpdiag): metin motora tuş akışı olarak ulaşır. TM_ISARET_SIL=1 aynı
+// silmeyi pane yazımında yapar; TM_PLATFORM teslim koduna platformu söyler (win32 dalı Mac'te ölçülebilsin).
+// İkisi de varsayılan kapalı: matrisin bugünkü koşuları değişmez.
+const ISARET_SIL = process.env.TM_ISARET_SIL === '1';
+const TESLIM_PLATFORM = process.env.TM_PLATFORM || null;
 const COLS = 120; const ROWS = 32;
 const SAHTE_ANAHTAR = 'sk-ant-api03-probe-not-a-real-key-000000000000000000000000';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -446,6 +452,7 @@ async function cocuk(hucreId) {
         if (typeof d === 'string' && /[^\r\n]/.test(d)) { entry.lastMachineTextAt = Date.now(); entry.lastMachineText = d; }
         yazilan.push(typeof d === 'string' ? d.length : 0);
         if (p.hamIz == null) p.hamIz = '';
+        if (ISARET_SIL && typeof d === 'string') d = d.split('\x1b[200~').join('').split('\x1b[201~').join('');
         p.child.write(d);
         // Teşhis: yazımdan sonra kutu ne gösterdi? Mesajın nerede kaybolduğu kırmızı satırda okunsun.
         for (const ms of [300, 2000]) {
@@ -457,6 +464,7 @@ async function cocuk(hucreId) {
       },
       sleep,
       now: () => Date.now(),
+      ...(TESLIM_PLATFORM ? { platform: () => TESLIM_PLATFORM } : {}),
       livePaneCount: () => 1,
       bracketedPasteMode: () => { try { return p.screen.term.modes.bracketedPasteMode === true; } catch { return null; } },
       log: () => {},
