@@ -25,7 +25,7 @@ const zlib = require('node:zlib');
 const K = require('./katalog.cjs');
 
 const EL = process.env.TM_APP;
-if (!EL) { console.error('TM_APP gerekli'); process.exit(2); }
+if (!EL && require.main === module) { console.error('TM_APP gerekli'); process.exit(2); }
 const OUT = process.env.TM_OUT || process.cwd();
 const SURUM = process.env.TM_SURUM || 'yerel';
 const KULVAR = process.env.TM_KULVAR || `${process.platform}-${os.arch()}`;
@@ -35,6 +35,8 @@ const MOTORLAR = liste('TM_MOTORLAR', Object.keys(K.MOTORLAR));
 const GIRISLER = liste('TM_GIRISLER', Object.keys(K.GIRISLER));
 const MESAJLAR = liste('TM_MESAJLAR', Object.keys(K.MESAJLAR));
 const POZITIF = process.env.TM_POZITIF === '1';
+// #taban: canlı çift mesaj kolu (isteğe bağlı). Mesaj iki kez gönderilir; kırmızı (cift_mesaj) vermezse oracle kördür.
+const SABOTAJLAR = ['bayt', 'enter', ...(process.env.TM_CIFT === '1' ? ['cift'] : [])];
 const BIN = { codex: process.env.TM_CODEX_DIR, claude: process.env.TM_CLAUDE_DIR, opencode: process.env.TM_OPENCODE_DIR };
 
 const IS_WIN = process.platform === 'win32';
@@ -54,7 +56,7 @@ function hucreTamam(motor, hucreId) {
   const d = hucreDefteri(motor, hucreId);
   if (d.some((x) => (x.sebepler || []).includes('motor_acilmadi'))) return true;
   if (d.filter((x) => x.kol === 'ana').length < TEKRAR && anaKirmizi(d) < KIRMIZI_TAVAN) return false;
-  return !POZITIF || ['bayt', 'enter'].every((z) => d.some((x) => x.kol === 'pozitif' && x.sabotaj === z));
+  return !POZITIF || SABOTAJLAR.every((z) => d.some((x) => x.kol === 'pozitif' && x.sabotaj === z));
 }
 
 function surucu() {
@@ -114,6 +116,9 @@ function govdeAc(buf, kodlama) {
 }
 function yakalayici() {
   const got = [];
+  // Aynı metinle biten istek iki şey olabilir: yeniden deneme (kullanıcı turu sayısı aynı) ya da aynı mesajın
+  // İKİNCİ turu (sayı arttı). İkincisi gerçek çift mesajdır, deftere girmeli (#taban pozitif kontrolü).
+  const turSayisi = new Map();
   // Teşhis: oracle boş kaldığında "mesaj gitmedi" ile "yakalayıcı okuyamadı" ayrılabilsin.
   const iz = [];
   const srv = http.createServer((req, res) => {
@@ -138,7 +143,9 @@ function yakalayici() {
           const c = last.content;
           const t = typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (x && x.text) || '').join('') : '';
           kayit.son_bayt = Buffer.byteLength(t || '', 'utf8');
-          if (t && got[got.length - 1] !== t) got.push(t);
+          const once = turSayisi.get(t) || 0;
+          if (t && (got[got.length - 1] !== t || ms.length > once)) got.push(t);
+          if (t) turSayisi.set(t, Math.max(once, ms.length));
         }
       } catch (e) { kayit.hata = String(e && e.message).slice(0, 120); }
       iz.push(kayit);
@@ -301,7 +308,14 @@ async function cocuk(hucreId) {
         env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...cfg, ...h.provider });
       }
       defter = () => def.defter(h, cap);
+      // #taban: ürün kimliği konuşma turu olarak gönderiyorsa (codex pozisyonel) metin planın son argümanıdır.
+      // identityTurn alanı olmayan eski sürümde kayıt defterinin taşıyıcı türü okunur. Brifing atımda sayılmaz.
+      const son = Array.isArray(plan.argv) ? plan.argv[plan.argv.length - 1] : null;
+      const tur = plan.identityTurn !== undefined ? plan.identityTurn === true
+        : (() => { try { return app('engineRegistry.cjs').getEngine(motor).identity.kind === 'positional'; } catch { return false; } })();
+      h.brifing = tur && typeof son === 'string' && son.trim() && !son.startsWith('-') ? son : null;
     }
+    const paneBasi = defter().length;
     // main.js spawnPty ile aynı: dll kararı ürünün, prod kanalı ve motor adıyla. Prob kendi seçerse düzeltilmiş sürüm yine kırmızı çıkar.
     const taban = { name: 'xterm-256color', cols: COLS, rows: ROWS, cwd: h.work, env, ...(IS_WIN ? { useConpty: true } : {}) };
     const dll = conptyKarar ? conptyKarar.conptyDllVerdict({ channel: 'prod', engine: SAHTE ? 'antigravity' : motor }) : { options: {}, reason: 'modul_yok' };
@@ -310,7 +324,7 @@ async function cocuk(hucreId) {
       ? conptyKarar.spawnWithConptyFallback(pty.spawn, file, argv, taban, dll.options, () => { conpty = 'dll_dustu'; })
       : pty.spawn(file, argv, taban);
     const screen = paneScreen.createPaneScreen({ cols: COLS, rows: ROWS, scrollback: 500 });
-    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {} };
+    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi };
     child.onData((d) => { p.bytes += d.length; p.lastDataAt = Date.now(); if (p.hamIz != null && p.hamIz.length < 60000) p.hamIz += d; try { screen.write(d); } catch { /* */ } });
     child.onExit((e) => { p.cikis = e.exitCode; });
     // main.js:6341 ile aynı: motor Windows'ta yazma kodlayıcısını taşır.
@@ -374,6 +388,7 @@ async function cocuk(hucreId) {
     const yazilan = [];
     const anlik = [];
     let enterYutuldu = 0;
+    let ciftYazildi = false;
     const entry = p.entry;
     const dio = {
       readPaneBuffer: () => kutu(p),
@@ -385,6 +400,12 @@ async function cocuk(hucreId) {
           d = d.slice(0, i) + d.slice(i + 1);
         }
         if (sabotaj === 'enter' && typeof d === 'string' && /^\r+$/.test(d)) { enterYutuldu += 1; return true; }
+        if (sabotaj === 'cift' && !ciftYazildi && typeof d === 'string' && /^\r+$/.test(d) && entry.lastMachineText) {
+          // Pozitif kontrol: ilk Enter'dan sonra aynı metin + Enter bir kez daha. Motor iki kullanıcı turu alır.
+          ciftYazildi = true;
+          const kopya = entry.lastMachineText;
+          setTimeout(() => { try { p.child.write(kopya); setTimeout(() => { try { p.child.write('\r'); } catch { /* */ } }, 400); } catch { /* */ } }, 1500);
+        }
         if (typeof d === 'string' && /[^\r\n]/.test(d)) { entry.lastMachineTextAt = Date.now(); entry.lastMachineText = d; }
         yazilan.push(typeof d === 'string' ? d.length : 0);
         if (p.hamIz == null) p.hamIz = '';
@@ -443,10 +464,16 @@ async function cocuk(hucreId) {
     };
     let sonuc = null; let hata = null;
     try { sonuc = await oda.say(istek); } catch (e) { hata = String(e && e.message).slice(0, 200); }
-    if (gonderilen) await bekle(() => defter().length > onceki, sabotaj === 'enter' ? 8000 : 25_000, 300);
+    const brifing = p.h && p.h.brifing ? p.h.brifing : null;
+    const ayir = () => K.alinanAyir({ hepsi: defter(), onceki, paneBasi: p.paneBasi, brifing });
+    // Brifing sayılmaz: bekleme de brifing DIŞINDA bir mesaj iner inmez biter.
+    if (gonderilen) await bekle(() => ayir().alinan.length > 0, sabotaj === 'enter' ? 8000 : 25_000, 300);
+    // Çift kolda ikinci kopya 1,9 sn sonra yazılır; motorun onu yakalayıcıya taşıması beklenir.
+    if (sabotaj === 'cift') await bekle(() => ayir().alinan.length > 1, 15_000, 300);
     await sleep(SAHTE ? 300 : 1500);
-    const alinan = defter().slice(onceki);
-    const hukum = K.atimHukmu({ govde: M.govde, gonderilen, alinan });
+    const ayrim = ayir();
+    const alinan = ayrim.alinan;
+    const hukum = K.atimHukmu({ govde: M.govde, gonderilen, alinan, brifing: ayrim.brifing });
     const makbuz = makbuzlar.length ? makbuzlar[makbuzlar.length - 1] : null;
     const satir = {
       surum: SURUM, kulvar: KULVAR, hucre: hucreId, motor, giris, mesaj, rol: G.rol, kol, sabotaj: sabotaj || null,
@@ -459,6 +486,7 @@ async function cocuk(hucreId) {
       conpty: p.conpty,
       // Ham bayt: yalnız sabit prob metni taşır, kişisel veri yok.
       gonderilen, alinan,
+      ...(brifing ? { brifing: { ...ayrim.brifing, bayt: Buffer.byteLength(brifing, 'utf8') } } : {}),
       ...(hukum.gecti ? {} : { atim_basi_sn: atimBasi, onceki, anlik, yakalayici: cap.iz.slice(-6), motor_izi: motorIzi(p), ham_cikti: hamOzet(p) }),
       ...(hukum.gecti ? {} : { ekran: p.screen.liveLines().filter((l) => l.trim()).slice(-12).map((l) => l.trimEnd().slice(0, 110)).join(' ¦ ').replace(/(?:[A-Za-z]:|~)\\[^\s]*/g, '<yol>').replace(/\/(Users|home|private|var|tmp)\/[^\s]*/g, '<yol>') }),
     };
@@ -492,7 +520,7 @@ async function cocuk(hucreId) {
     if (!hk.gecti) { kirmizi += 1; await yeniden(); }
   }
   if (POZITIF && acildi) {
-    for (const sabotaj of ['bayt', 'enter']) {
+    for (const sabotaj of SABOTAJLAR) {
       if (onceki.some((x) => x.kol === 'pozitif' && x.sabotaj === sabotaj)) continue;
       if (!taze) await yeniden();
       if (!acildi) break;
@@ -506,6 +534,10 @@ async function cocuk(hucreId) {
   process.exit(0);
 }
 
-process.on('unhandledRejection', (e) => { console.error(e); process.exit(3); });
-if (process.env.TM_COCUK) cocuk(process.env.TM_COCUK).catch((e) => { console.error(e); process.exit(3); });
-else surucu();
+if (require.main === module) {
+  process.on('unhandledRejection', (e) => { console.error(e); process.exit(3); });
+  if (process.env.TM_COCUK) cocuk(process.env.TM_COCUK).catch((e) => { console.error(e); process.exit(3); });
+  else surucu();
+}
+// Birim testi için: gerçek yakalayıcı (pozitif kontrol aynı HTTP yolundan geçer).
+module.exports = { yakalayici };
