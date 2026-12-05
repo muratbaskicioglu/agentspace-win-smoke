@@ -74,6 +74,11 @@ on:
         required: false
         type: string
         default: ''
+      double_arm:
+        description: 'Also run a live double-message arm (the message is sent twice; must go red with cift_mesaj)'
+        required: false
+        type: boolean
+        default: false
       request_id:
         description: 'Shown in the run name so the caller can find its run'
         required: false
@@ -109,6 +114,7 @@ jobs:
       # Per-engine wall (katalog.MOTOR_DUVAR_DK, capped): the probe stops the engine, writes a "duvar" line and the
       # artifact is still uploaded. Without it the job timeout would kill the probe and lose the reason.
       TM_DUVAR_DK: ${{ inputs.wall_min || '330' }}
+      TM_CIFT: ${{ inputs.double_arm && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
