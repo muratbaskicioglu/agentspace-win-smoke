@@ -86,6 +86,12 @@ const MOTOR_ACILMIYOR = Object.freeze({
  */
 const MOTOR_DUVAR_DK = Object.freeze({ claude: 155, codex: 505, opencode: 235, antigravity: 60 });
 
+/**
+ * MATRIS-OC-HAZIR-01 (AS-6398) — motorun TUI'si açıldıktan sonra "hazır" ekranını bekleme süresi (sn).
+ * Süre dolunca hâlâ çizilmediyse atım `motor_acilmadi` yazılır (kapı: ölçülemedi, Latest kilitli).
+ */
+const HAZIR_BEKLEME_SN = Object.freeze({ varsayilan: 90 });
+
 const hucreKimligi = (motor, giris, mesaj) => `${motor}|${giris}|${mesaj}`;
 
 /** Bir kulvarda ölçülecek tüm hücreler. */
@@ -180,6 +186,6 @@ function hucreHukmu(atimlar, tekrar = TEKRAR) {
 }
 
 module.exports = {
-  MESAJLAR, GIRISLER, MOTORLAR, KULVARLAR, TEKRAR, UYGULANAMAZ, MOTOR_ACILMIYOR, MOTOR_DUVAR_DK, ILKIS_ANAHTARI, ILKIS_METNI,
+  MESAJLAR, GIRISLER, MOTORLAR, KULVARLAR, TEKRAR, UYGULANAMAZ, MOTOR_ACILMIYOR, MOTOR_DUVAR_DK, HAZIR_BEKLEME_SN, ILKIS_ANAHTARI, ILKIS_METNI,
   hucreKimligi, hucreler, normal, alinanAyir, atimHukmu, hucreHukmu,
 };
