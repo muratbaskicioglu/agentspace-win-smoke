@@ -288,7 +288,7 @@ async function cocuk(hucreId) {
   const paneScreen = app('paneScreen.cjs');
   const { deliverPrompt } = app('deliverPrompt.cjs');
   const { createAgentxDeliver } = app('agentxDeliver.cjs');
-  const { ghostContextOf } = app('leaderComposer.cjs');
+  const { ghostContextOf, composerDiag } = app('leaderComposer.cjs');
   const room = app('officeRoom.cjs');
   const deliveryCard = app('deliveryCard.cjs');
   let winInput = null;
@@ -364,12 +364,13 @@ async function cocuk(hucreId) {
       ? conptyKarar.spawnWithConptyFallback(pty.spawn, file, argv, taban, dll.options, () => { conpty = 'dll_dustu'; })
       : pty.spawn(file, argv, taban);
     const screen = paneScreen.createPaneScreen({ cols: COLS, rows: ROWS, scrollback: 500 });
-    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi, t0: Date.now(), ilkBaytMs: null, acilisIz: '' };
+    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi, t0: Date.now(), ilkBaytMs: null, acilisIz: '', sonHam: '' };
     child.onData((d) => {
       p.bytes += d.length; p.lastDataAt = Date.now();
       if (p.ilkBaytMs === null) p.ilkBaytMs = p.lastDataAt - p.t0;
       if (p.acilisIz.length < 16000) p.acilisIz += d;
       if (p.hamIz != null && p.hamIz.length < 60000) p.hamIz += d;
+      p.sonHam = (p.sonHam + d).slice(-3000); // AS-6405: hamIz 60 KB'de durur; kırmızı satırın son baytı bu kuyruktan
       try { screen.write(d); } catch { /* */ }
     });
     child.onExit((e) => { p.cikis = e.exitCode; });
@@ -425,6 +426,23 @@ async function cocuk(hucreId) {
     });
   }
 
+  // TESLIM-OC-KUYRUK-01 (AS-6405): kırmızı satırda ürünün KENDİ hükmü — makbuz hangi nedenle beklediğini, kutu
+  // okuyucusu ekranı nasıl okuduğunu (dal + satır) ve son ham baytı (kaçışlar korunur) taşır. "kuyrukta" makbuzu
+  // bir daha nedensiz kalmasın; çizim kayması (kutu çapası yok) ham akıştan okunabilsin. Hükme girmez.
+  function urunTeshis(p, makbuzlar) {
+    let kutuTeshis = null;
+    try { if (composerDiag) { const d = composerDiag(kutu(p), { ignoreRunning: true }); kutuTeshis = { verdict: d.verdict, branch: d.branch, row: yolMaskele(d.row || '').slice(0, 110) }; } } catch { /* eski sürümde yok */ }
+    const son = makbuzlar.length ? makbuzlar[makbuzlar.length - 1] : null;
+    return {
+      makbuz_sira: makbuzlar.map((m) => `${m.state}${m.reason ? ` (${m.reason})` : ''}`).slice(-12),
+      makbuz_iz: son && Array.isArray(son.verdictTrail) ? son.verdictTrail.slice(-8).map((x) => yolMaskele(String(x)).slice(0, 200)) : null,
+      kutu_teshis: kutuTeshis,
+      // Ekranın ALT 8 satırı boşlar dahil (ekran alanı boşları süzer) + imleç: kutu çapası çizildi mi, kare yarım mı?
+      ekran_alt: (() => { try { return p.screen.liveLines().slice(-8).map((l) => yolMaskele(l.trimEnd()).slice(0, 110)); } catch { return null; } })(),
+      imlec: (() => { try { const b = p.screen.term.buffer.active; return { x: b.cursorX, y: b.cursorY, baseY: b.baseY, viewportY: b.viewportY, satir: b.length }; } catch { return null; } })(),
+      ham_kacisli_son: yolMaskele(JSON.stringify(p.sonHam || '')),
+    };
+  }
   // Teşhis: ilk yazımdan sonra motorun ürettiği ham çıktı; denetim dizileri açılmış, görünür metin kesilmiş.
   function hamOzet(p) {
     const h = p.hamIz || '';
@@ -540,7 +558,7 @@ async function cocuk(hucreId) {
       // Ham bayt: yalnız sabit prob metni taşır, kişisel veri yok.
       gonderilen, alinan,
       ...(brifing ? { brifing: { ...ayrim.brifing, bayt: Buffer.byteLength(brifing, 'utf8') } } : {}),
-      ...(hukum.gecti ? {} : { atim_basi_sn: atimBasi, onceki, anlik, yakalayici: cap.iz.slice(-6), motor_izi: motorIzi(p), ham_cikti: hamOzet(p) }),
+      ...(hukum.gecti ? {} : { atim_basi_sn: atimBasi, onceki, anlik, yakalayici: cap.iz.slice(-6), motor_izi: motorIzi(p), ham_cikti: hamOzet(p), ...urunTeshis(p, makbuzlar) }),
       ...(hukum.gecti ? {} : { ekran: p.screen.liveLines().filter((l) => l.trim()).slice(-12).map((l) => l.trimEnd().slice(0, 110)).join(' ¦ ').replace(/(?:[A-Za-z]:|~)\\[^\s]*/g, '<yol>').replace(/\/(Users|home|private|var|tmp)\/[^\s]*/g, '<yol>') }),
     };
     fs.appendFileSync(hamDosya(motor), `${JSON.stringify(satir)}\n`);
