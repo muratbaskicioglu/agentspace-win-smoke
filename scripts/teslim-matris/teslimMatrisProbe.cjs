@@ -38,6 +38,7 @@ const POZITIF = process.env.TM_POZITIF === '1';
 // #taban: canlı çift mesaj kolu (isteğe bağlı). Mesaj iki kez gönderilir; kırmızı (cift_mesaj) vermezse oracle kördür.
 const SABOTAJLAR = ['bayt', 'enter', ...(process.env.TM_CIFT === '1' ? ['cift'] : [])];
 const BIN = { codex: process.env.TM_CODEX_DIR, claude: process.env.TM_CLAUDE_DIR, opencode: process.env.TM_OPENCODE_DIR };
+const OC_SABLON = process.env.TM_OPENCODE_SABLON || '';
 
 const IS_WIN = process.platform === 'win32';
 const COLS = 120; const ROWS = 32;
@@ -174,6 +175,9 @@ function ortam(home, binDir, extra) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (/^(GITHUB_|ACTIONS_|RUNNER_|TM_|ELECTRON_RUN_AS_NODE)/.test(k)) delete env[k];
   for (const k of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'ANTHROPIC_AUTH_TOKEN']) delete env[k];
+  // MATRIS-OC-HAZIR-01: ubuntu koşucusu XDG_CONFIG_HOME'u ortak ~/.config'e kurar; sızarsa opencode taze HOME yerine
+  // koşucunun ortak dizinini kullanır (hücreler arası sızıntı, ilk pane'de kurulum). Her pane taze bir müşteri evi olmalı.
+  for (const k of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME']) delete env[k];
   if (binDir) env.PATH = `${binDir}${path.delimiter}${env.PATH || env.Path || ''}`;
   if (IS_WIN) { env.Path = env.PATH; env.USERPROFILE = home; } else env.HOME = home;
   env.AGENTDESK_HOME = path.join(home, '.agentdesk');
@@ -226,6 +230,15 @@ const GERCEK = {
   opencode: {
     kur(cap) {
       const h = evAc('oc');
+      // MATRIS-OC-HAZIR-01: ürünün pane eklentisi opencode'a ilk açılışta ~/.config/opencode içine
+      // @opencode-ai/plugin'i npm ile kurdurur (TUI kurulum bitince çizilir). Müşteride bu bir kez olur; probda her
+      // pane taze HOME aldığı için her pane'de yeniden olurdu. Kurulum adımı paketi bir kez kurar (TM_OPENCODE_SABLON),
+      // her pane'e kopyalanır: açılış dönen müşterininkiyle aynı, ölçülen yol (oda → teslim → motor) değişmez.
+      if (OC_SABLON) {
+        const t = Date.now();
+        fs.cpSync(OC_SABLON, path.join(h.home, '.config', 'opencode'), { recursive: true });
+        h.sablonMs = Date.now() - t;
+      }
       h.env = ortam(h.home, BIN.opencode, { OPENCODE_DISABLE_AUTOUPDATE: '1' });
       h.provider = { provider: { tm: { npm: '@ai-sdk/openai-compatible', name: 'tm', options: { baseURL: `http://127.0.0.1:${cap.port}/v1`, apiKey: 'x' }, models: { m: { name: 'm' } } } }, model: 'tm/m' };
       return h;
@@ -234,6 +247,27 @@ const GERCEK = {
     hazir: /Ask anything|ctrl\+p|tab\s+agents?|ctrl\+x/i, mesgul: /esc interrupt|esc to interrupt/, sessiz: 4000,
   },
 };
+
+/** Hazır beklemesi: katalog.HAZIR_BEKLEME_SN (motor başına). TM_HAZIR_SN yalnız ölçüm/kontrol kolu içindir. */
+function hazirBeklemeMs(motor) {
+  const e = Number(process.env.TM_HAZIR_SN);
+  if (e > 0) return e * 1000;
+  return (K.HAZIR_BEKLEME_SN[motor] || K.HAZIR_BEKLEME_SN.varsayilan) * 1000;
+}
+const yolMaskele = (s) => String(s).replace(/(?:[A-Za-z]:|~)\\[^\s"\x1b]*/g, '<yol>').replace(/\/(Users|home|private|var|tmp)\/[^\s"\x1b]*/g, '<yol>');
+/** HOME altındaki iz: ilk üç dizin düzeyi başına dosya sayısı + bayt; node_modules ayrıca sayılır. */
+function evOzet(home) {
+  const grup = new Map(); let nm = 0; let n = 0;
+  for (const f of dolas(home)) {
+    if (++n > 20000) break;
+    const rel = path.relative(home, f).split(path.sep);
+    if (rel.includes('node_modules')) nm += 1;
+    const k = rel.slice(0, Math.min(3, rel.length - 1)).join('/') || '.';
+    let b = 0; try { b = fs.statSync(f).size; } catch { /* */ }
+    const g = grup.get(k) || [0, 0]; g[0] += 1; g[1] += b; grup.set(k, g);
+  }
+  return { node_modules_dosya: nm, dizin: [...grup].sort((x, y) => y[1][1] - x[1][1]).slice(0, 12).map(([k, [c, b]]) => `${k}:${c}/${Math.round(b / 1024)}K`) };
+}
 
 async function bekle(fn, ms, step = 250) {
   const end = Date.now() + ms;
@@ -324,8 +358,14 @@ async function cocuk(hucreId) {
       ? conptyKarar.spawnWithConptyFallback(pty.spawn, file, argv, taban, dll.options, () => { conpty = 'dll_dustu'; })
       : pty.spawn(file, argv, taban);
     const screen = paneScreen.createPaneScreen({ cols: COLS, rows: ROWS, scrollback: 500 });
-    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi };
-    child.onData((d) => { p.bytes += d.length; p.lastDataAt = Date.now(); if (p.hamIz != null && p.hamIz.length < 60000) p.hamIz += d; try { screen.write(d); } catch { /* */ } });
+    const p = { h, child, screen, conpty, cikis: null, bytes: 0, lastDataAt: 0, entry: {}, paneBasi, t0: Date.now(), ilkBaytMs: null, acilisIz: '' };
+    child.onData((d) => {
+      p.bytes += d.length; p.lastDataAt = Date.now();
+      if (p.ilkBaytMs === null) p.ilkBaytMs = p.lastDataAt - p.t0;
+      if (p.acilisIz.length < 16000) p.acilisIz += d;
+      if (p.hamIz != null && p.hamIz.length < 60000) p.hamIz += d;
+      try { screen.write(d); } catch { /* */ }
+    });
     child.onExit((e) => { p.cikis = e.exitCode; });
     // main.js:6341 ile aynı: motor Windows'ta yazma kodlayıcısını taşır.
     if (winInput) winInput.wrapWrite(child, { engine: SAHTE ? 'antigravity' : motor, platform: process.platform });
@@ -344,12 +384,16 @@ async function cocuk(hucreId) {
   async function hazirla(p) {
     if (SAHTE) { await bekle(() => /ctrl\+x/.test(canli(p)) || p.cikis !== null, 8000, 50); await sleep(300); return p.cikis === null; }
     const def = GERCEK[motor];
-    const ok = await bekle(() => def.hazir.test(canli(p)) || p.cikis !== null, 90_000, 400);
+    const beklemeMs = hazirBeklemeMs(motor);
+    const ok = await bekle(() => def.hazir.test(canli(p)) || p.cikis !== null, beklemeMs, 400);
+    const hazirMs = ok && p.cikis === null ? Date.now() - p.t0 : null;
     await bekle(() => def.mesgul.test(canli(p)) || p.cikis !== null, 6000, 250);
     await sessiz(p);
     const hazir = ok && p.cikis === null;
-    // Teşhis: motor neden hazır olmadı? Ekran yalnız CLI'nin kendi yazısı; yollar maskeli.
-    if (!hazir) console.error(`TM-TANI ${JSON.stringify({ hazir: ok, cikis: p.cikis, bayt: p.bytes, ekran: p.screen.liveLines().filter((l) => l.trim()).slice(-14).map((l) => l.trimEnd().slice(0, 110)).join(' ¦ ').replace(/(?:[A-Za-z]:|~)\\[^\s]*/g, '<yol>') })}`);
+    // MATRIS-OC-HAZIR-01: TUI ilk çizim süresi + HOME'da açılışın bıraktığı iz (npm kurulumu var mı) her açılışta.
+    console.error(`TM-HAZIR ${JSON.stringify({ motor, kulvar: KULVAR, hazir, hazir_ms: hazirMs, ilk_bayt_ms: p.ilkBaytMs, bekleme_ms: beklemeMs, sablon_ms: p.h.sablonMs ?? null, bayt: p.bytes, cikis: p.cikis, ev: evOzet(p.h.home) })}`);
+    // Teşhis: motor neden hazır olmadı? Ekran yalnız CLI'nin kendi yazısı; yollar maskeli. Ham açılış baytı kaçışlı.
+    if (!hazir) console.error(`TM-TANI ${JSON.stringify({ hazir: ok, cikis: p.cikis, bayt: p.bytes, ekran: p.screen.liveLines().filter((l) => l.trim()).slice(-14).map((l) => l.trimEnd().slice(0, 110)).join(' ¦ ').replace(/(?:[A-Za-z]:|~)\\[^\s]*/g, '<yol>'), ham_bas: yolMaskele(p.acilisIz.slice(0, 2500)), ham_son: yolMaskele(p.acilisIz.slice(-1500)) })}`);
     return hazir;
   }
   async function sessiz(p, ms = 60_000) {
@@ -541,4 +585,4 @@ if (require.main === module) {
   else surucu();
 }
 // Birim testi için: gerçek yakalayıcı (pozitif kontrol aynı HTTP yolundan geçer).
-module.exports = { yakalayici };
+module.exports = { yakalayici, ortam };
