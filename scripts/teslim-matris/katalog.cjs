@@ -105,11 +105,39 @@ function hucreler(motorlar = Object.keys(MOTORLAR)) {
 const normal = (s) => String(s == null ? '' : s).replace(/\r\n?/g, '\n').trim();
 
 /**
+ * MATRIS-ONARIM-01 #taban — atımın aldığı mesajlar, pane'in AÇILIŞ BRİFİNGİ ayrılarak.
+ * Pozisyonel kimlikli motorda (codex) ürün brifingi ilk kullanıcı turu olarak gönderir; motor kutuyu bu tur
+ * yakalayıcıya inmeden ~20 sn önce çizebilir. Taban (onceki) gönderimden önce alındığı için geç inen brifing
+ * "ikinci mesaj" sayılıyordu (public 47437557493, 2/35). Sayım artık brifingten SONRA başlar: brifing tam
+ * metniyle (ürünün spawn planındaki pozisyonel argüman) tanınır ve sayımdan çıkar. Gönderim zamanı DEĞİŞMEZ:
+ * açılış penceresine düşen gönderim yine ölçülür (oda yolu ürünün ilk-tur kapısından geçmez).
+ * Bayt eşleşmeyen her şey sayımda KALIR: kullanıcı mesajının iki kopyası yine cift_mesaj'dır.
+ * hepsi: yakalayıcı defterinin tamamı · onceki: atım başındaki uzunluk · paneBasi: bu pane açılırken uzunluk
+ * brifing: beklenen metin ya da null (motor brifingi kullanıcı turu olarak göndermiyor).
+ */
+function alinanAyir({ hepsi, onceki, paneBasi = 0, brifing = null }) {
+  const list = Array.isArray(hepsi) ? hepsi : [];
+  const ham = list.slice(onceki);
+  if (!brifing) return { alinan: ham, brifing: null };
+  const b = normal(brifing);
+  const esit = (t) => normal(t) === b;
+  const alinan = ham.filter((t) => !esit(t));
+  const geldi = list.slice(paneBasi).some(esit);
+  // Brifing kullanıcının mesajından SONRA indiyse motor mesajı kimliksiz işledi: ayrı ve kırmızı.
+  const ilkB = ham.findIndex(esit);
+  const ilkM = ham.findIndex((t) => !esit(t));
+  return { alinan, brifing: { geldi, sonra: ilkB >= 0 && ilkM >= 0 && ilkB > ilkM } };
+}
+
+/**
  * Tek gönderimin hükmü. Girdi yalnız ÖLÇÜLEN baytlar; ürünün "iletildi" sözü hükme GİRMEZ.
  * gonderilen: ürünün terminale yazdırdığı metin · alinan: motorun aldığı mesajlar · govde: müşteri metni.
  */
-function atimHukmu({ govde, gonderilen, alinan }) {
+function atimHukmu({ govde, gonderilen, alinan, brifing = null }) {
   const sebepler = [];
+  // #taban: beklenen açılış brifingi hiç inmedi / mesajdan sonra indi. Teslim sebebinin YERİNE değil, YANINA yazılır.
+  if (brifing && brifing.geldi === false) sebepler.push('brifing_gelmedi');
+  if (brifing && brifing.sonra === true) sebepler.push('brifing_mesajdan_sonra');
   const sent = normal(gonderilen);
   const got = (Array.isArray(alinan) ? alinan : []).map(normal).filter(Boolean);
   if (!sent) sebepler.push('urun_yazmadi');
@@ -153,5 +181,5 @@ function hucreHukmu(atimlar, tekrar = TEKRAR) {
 
 module.exports = {
   MESAJLAR, GIRISLER, MOTORLAR, KULVARLAR, TEKRAR, UYGULANAMAZ, MOTOR_ACILMIYOR, MOTOR_DUVAR_DK, ILKIS_ANAHTARI, ILKIS_METNI,
-  hucreKimligi, hucreler, normal, atimHukmu, hucreHukmu,
+  hucreKimligi, hucreler, normal, alinanAyir, atimHukmu, hucreHukmu,
 };
